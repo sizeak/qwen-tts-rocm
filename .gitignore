@@ -11,3 +11,5 @@ __pycache__/
 
 # Local overrides (keep the committed .env as the documented template)
 .env.local
+# Machine-local compose tweaks (e.g. HSA override for unsupported GPUs) — not shipped
+docker-compose.override.yml

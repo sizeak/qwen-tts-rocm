@@ -12,10 +12,28 @@ delivery control (tone/emotion/pace). No cloud, no API keys.
 
 - AMD GPU with ROCm support and the `amdgpu` driver loaded (`/dev/kfd` + `/dev/dri` present).
   - Officially supported cards (e.g. RX 7900 / gfx1100) work out of the box.
-  - The Radeon 780M (gfx1103) iGPU works too, with the override already set in `.env`.
+  - Unsupported GPUs (e.g. the Radeon 780M / gfx1103 iGPU) also work, with one extra
+    step — see [Unsupported GPUs](#unsupported-gpus).
 - Docker + the Compose plugin. (No ROCm install needed on the host beyond the driver —
   the container ships its own.)
 - ~5 GB disk for the model weights.
+
+### Unsupported GPUs
+
+GPUs not on ROCm's official list (e.g. the Radeon 780M / gfx1103) need an
+`HSA_OVERRIDE_GFX_VERSION` to masquerade as a supported arch. This is **machine-local**
+and deliberately not shipped — create a gitignored `docker-compose.override.yml` (Compose
+merges it automatically):
+
+```yaml
+services:
+  qwen-tts:
+    environment: { HSA_OVERRIDE_GFX_VERSION: "11.0.0" }
+  demo:
+    environment: { HSA_OVERRIDE_GFX_VERSION: "11.0.0" }
+```
+
+`11.0.0` (gfx1100) works for the 780M. Supported cards need none of this.
 
 ## Getting started
 
@@ -34,8 +52,8 @@ docker compose up --build -d
 curl -s http://127.0.0.1:8001/health
 ```
 
-> The bundled `.env` already contains sane defaults for an AMD laptop iGPU. On an
-> officially-supported card you can delete the `HSA_OVERRIDE_GFX_VERSION` line.
+> The bundled `.env` targets officially-supported GPUs. On an unsupported GPU like the
+> Radeon 780M, do the one extra step in [Unsupported GPUs](#unsupported-gpus) first.
 
 Quick test:
 
@@ -132,7 +150,7 @@ request shape. Both run the same model.
 | `QWEN_TTS_MODEL` | `…1.7B-CustomVoice` | model variant (see below) |
 | `QWEN_TTS_ATTN` | `sdpa` | attention backend — **keep `sdpa`** (see notes) |
 | `QWEN_TTS_DEVICE` | `cuda:0` | `cpu` to run without a GPU |
-| `HSA_OVERRIDE_GFX_VERSION` | `11.0.0` | needed for the 780M; remove on supported cards |
+| `HSA_OVERRIDE_GFX_VERSION` | _(unset)_ | unsupported GPUs only — set via a local override (see below) |
 | `RENDER_GID` / `VIDEO_GID` | host-specific | GPU device-node access (set in step 1) |
 
 ### Other models

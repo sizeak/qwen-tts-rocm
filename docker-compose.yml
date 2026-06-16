@@ -37,9 +37,9 @@ x-gpu-common: &gpu-common
   volumes:
     - qwen-tts-models:/hf
   environment:
-    # gfx1103 (Radeon 780M) is not on ROCm's official list — masquerade as the
-    # supported gfx1100. Harmless to omit on the prod RX 7900 (already gfx1100).
-    HSA_OVERRIDE_GFX_VERSION: "${HSA_OVERRIDE_GFX_VERSION:-11.0.0}"
+    # Unset by default (supported GPUs need no override). Unsupported GPUs like the
+    # Radeon 780M (gfx1103) set this via a local docker-compose.override.yml — see README.
+    HSA_OVERRIDE_GFX_VERSION: "${HSA_OVERRIDE_GFX_VERSION:-}"
     # sdpa is required on the 780M — "eager" hangs the GPU. See README.
     QWEN_TTS_ATTN: "${QWEN_TTS_ATTN:-sdpa}"
     QWEN_TTS_DEVICE: "${QWEN_TTS_DEVICE:-cuda:0}"
@@ -68,7 +68,7 @@ services:
     <<: *gpu-common
     profiles: ["demo"]
     environment:
-      HSA_OVERRIDE_GFX_VERSION: "${HSA_OVERRIDE_GFX_VERSION:-11.0.0}"
+      HSA_OVERRIDE_GFX_VERSION: "${HSA_OVERRIDE_GFX_VERSION:-}"
       MIOPEN_FIND_MODE: "${MIOPEN_FIND_MODE:-2}"
       MIOPEN_USER_DB_PATH: "${MIOPEN_USER_DB_PATH:-/tmp/miopen}"
       MIOPEN_CUSTOM_CACHE_DIR: "${MIOPEN_CUSTOM_CACHE_DIR:-/tmp/miopen}"
