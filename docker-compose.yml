@@ -1,0 +1,104 @@
+# Qwen3-TTS on ROCm.
+#
+# Recommended flow:
+#   1. docker compose --profile download run --rm download   # warm the weights cache (network on, no ports)
+#   2. docker compose up --build                             # serve HTTP on 127.0.0.1:8001
+#
+# Host GPU group GIDs (render/video) are injected via group_add. Defaults below
+# match this dev laptop (render=989, video=985); override in .env per host:
+#   echo "RENDER_GID=$(getent group render | cut -d: -f3)"  > .env
+#   echo "VIDEO_GID=$(getent group video | cut -d: -f3)"    >> .env
+
+x-gpu-common: &gpu-common
+  build:
+    context: .
+  # Both services share ONE built image. Without a fixed name, the profiled
+  # `download` service builds its own image that `docker compose build` skips
+  # (profiles are excluded from default commands), leaving it stale.
+  image: qwen-tts:local
+  devices:
+    - /dev/kfd
+    - /dev/dri
+  group_add:
+    - "${RENDER_GID:-989}"
+    - "${VIDEO_GID:-985}"
+  ipc: host
+  security_opt:
+    - seccomp:unconfined
+  cap_drop:
+    - ALL
+  read_only: true
+  tmpfs:
+    - /tmp
+    # ~/.cache must be writable: the ROCm/HIP/MIOpen runtime kernel caches live
+    # here, and on gfx1103 a read-only rootfs turns those failed writes into a
+    # GPU hang. Keeping it a tmpfs preserves the read-only rootfs everywhere else.
+    - /home/appuser/.cache
+  volumes:
+    - qwen-tts-models:/hf
+  environment:
+    # gfx1103 (Radeon 780M) is not on ROCm's official list — masquerade as the
+    # supported gfx1100. Harmless to omit on the prod RX 7900 (already gfx1100).
+    HSA_OVERRIDE_GFX_VERSION: "${HSA_OVERRIDE_GFX_VERSION:-11.0.0}"
+    # sdpa is required on the 780M — "eager" hangs the GPU. See README.
+    QWEN_TTS_ATTN: "${QWEN_TTS_ATTN:-sdpa}"
+    QWEN_TTS_DEVICE: "${QWEN_TTS_DEVICE:-cuda:0}"
+    QWEN_TTS_DTYPE: "${QWEN_TTS_DTYPE:-bfloat16}"
+    MIOPEN_FIND_MODE: "${MIOPEN_FIND_MODE:-2}"
+    # MIOpen writes a compiled-kernel cache + perf db; default is under $HOME,
+    # which is read-only here. Point both at the writable /tmp tmpfs.
+    MIOPEN_USER_DB_PATH: "${MIOPEN_USER_DB_PATH:-/tmp/miopen}"
+    MIOPEN_CUSTOM_CACHE_DIR: "${MIOPEN_CUSTOM_CACHE_DIR:-/tmp/miopen}"
+    QWEN_TTS_MODEL: "${QWEN_TTS_MODEL:-Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice}"
+
+services:
+  # The HTTP microservice. Bound to loopback only, so it is not exposed beyond
+  # this host. If the weights are already cached (via the `download` step), the
+  # serving container makes no outbound fetches in steady state.
+  qwen-tts:
+    <<: *gpu-common
+    ports:
+      - "127.0.0.1:8001:8000"
+
+  # Gradio UI for sampling voices interactively (pick speaker, type text, add an
+  # instruct, hear it) without restarting the API. Forces sdpa via demo_launch.py
+  # (the stock demo would hang the 780M). Open http://127.0.0.1:7861
+  #   docker compose --profile demo up demo
+  demo:
+    <<: *gpu-common
+    profiles: ["demo"]
+    environment:
+      HSA_OVERRIDE_GFX_VERSION: "${HSA_OVERRIDE_GFX_VERSION:-11.0.0}"
+      MIOPEN_FIND_MODE: "${MIOPEN_FIND_MODE:-2}"
+      MIOPEN_USER_DB_PATH: "${MIOPEN_USER_DB_PATH:-/tmp/miopen}"
+      MIOPEN_CUSTOM_CACHE_DIR: "${MIOPEN_CUSTOM_CACHE_DIR:-/tmp/miopen}"
+      GRADIO_TEMP_DIR: /tmp/gradio
+    ports:
+      - "127.0.0.1:7861:7860"
+    command:
+      - python
+      - /app/demo_launch.py
+      - "${QWEN_TTS_MODEL:-Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice}"
+      - "--device"
+      - "${QWEN_TTS_DEVICE:-cuda:0}"
+      - "--dtype"
+      - "${QWEN_TTS_DTYPE:-bfloat16}"
+      - "--ip"
+      - "0.0.0.0"
+      - "--port"
+      - "7860"
+
+  # One-shot: download/refresh model weights into the volume, then exit. No ports
+  # published — its only outbound use is fetching from Hugging Face. Run this once
+  # before serving so the service container never needs to reach the internet to
+  # answer requests.
+  download:
+    <<: *gpu-common
+    profiles: ["download"]
+    command: >
+      python -c "import os; from qwen_tts import Qwen3TTSModel;
+      Qwen3TTSModel.from_pretrained(os.environ['QWEN_TTS_MODEL'], device_map='cpu');
+      print('weights cached for', os.environ['QWEN_TTS_MODEL'])"
+
+volumes:
+  qwen-tts-models:
